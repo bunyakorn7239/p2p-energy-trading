@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KS pricing rule — เทียบกับ Average</title>
+<style>
+  :root { --teal:#0B4F5C; --mint:#D4F0E6; --mintD:#2E8B57; --grey:#F1F3F4; --line:#C9D3D6; --amber:#FDF1DC; --red:#C0392B; }
+  body { font-family: "Sarabun", "Tahoma", sans-serif; margin: 24px; color:#1F2A2E; }
+  h1 { color: var(--teal); margin: 0 0 4px; font-size: 24px; }
+  .sub { color:#6B7B80; margin-bottom: 16px; }
+  textarea { width: 100%; height: 150px; font-family: monospace; font-size: 12px; }
+  button { background: var(--teal); color:#fff; border:0; padding:8px 16px; border-radius:6px; cursor:pointer; font-size:14px; }
+  table { border-collapse: collapse; margin: 12px 0 20px; font-size: 13px; }
+  th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: center; }
+  th { background: var(--teal); color: #fff; }
+  tr.ks td { background: var(--mint); font-weight: 600; }
+  tr.avg td { background: var(--grey); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; }
+  .pass { background: var(--mint); color: var(--mintD); } .fail { background:#FBE3E0; color: var(--red); }
+  .note { background: var(--amber); padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>KS pricing rule — KS (multi-k) เทียบกับ Average (fixed-k)</h1>
+<div class="sub">ใช้ matching และ PF verify ชุดเดิมของ backend (/api/analyze) แล้วคิดราคาใหม่ทุกกฎบน allocation เดียวกัน</div>
+
+<details><summary>Input (JSON แบบเดียวกับ /api/analyze; ปล่อยว่าง = ค่า default ของ server)</summary>
+<textarea id="payload">{}</textarea>
+</details>
+<p><button id="run">คำนวณ</button> <span id="pf"></span></p>
+
+<h3>ตัวชี้วัดความแฟร์ต่อกฎ</h3>
+<table id="summary"></table>
+<h3>ราคาและ BD รายคู่</h3>
+<table id="pairs"></table>
+<h3>ราคาและพลังงานรายคน (KS (multi-k))</h3>
+<table id="people"></table>
+<div class="note">Primary = Σq|BD|/Σq (ตัวชี้วัดหลัก ยิ่งใกล้ 0 ยิ่งแฟร์) · Secondary = Σq·BD/Σq (มีเครื่องหมาย บอกว่าตลาดเอียงไปฝั่งไหน) · BD = (ToU − p) − (p − FiT)</div>
+
+<script>
+const fmt = (x, d = 4) => (x === null || x === undefined || Number.isNaN(x)) ? "–" : Number(x).toFixed(d);
+async function run() {
+  let body = {};
+  try { body = JSON.parse(document.getElementById("payload").value || "{}"); } catch (e) { alert("JSON ไม่ถูกต้อง"); return; }
+  const r = await fetch("/api/ks/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json();
+  if (!d.success) { document.getElementById("pf").innerHTML = '<span class="badge fail">ผิดพลาด</span> ' + JSON.stringify(d.price_errors || d.error || d); return; }
+  document.getElementById("pf").innerHTML = d.pf_verify.pass
+    ? '<span class="badge pass">PF verify ผ่าน (ไม่มี violation)</span>'
+    : '<span class="badge fail">PF verify มี violation ' + d.pf_verify.n_violations + ' จุด</span>';
+  const rules = Object.keys(d.rules), cls = r => r === d.proposed ? "ks" : (r.startsWith("Average") ? "avg" : "");
+  let h = "<tr><th>กฎ</th><th>Primary</th><th>Secondary</th><th>max |BD|</th><th>kWh</th></tr>";
+  for (const r of rules) { const v = d.rules[r]; h += `<tr class="${cls(r)}"><td>${r}</td><td>${fmt(v.primary)}</td><td>${fmt(v.secondary)}</td><td>${fmt(v.max_abs_bd)}</td><td>${fmt(v.energy_kwh, 2)}</td></tr>`; }
+  document.getElementById("summary").innerHTML = h;
+  h = "<tr><th>คู่</th><th>q</th><th>a</th><th>b</th>" + rules.map(r => `<th>${r}<br>k / p / BD</th>`).join("") + "</tr>";
+  d.pairs.forEach((p, i) => {
+    h += `<tr><td>${p.seller}→${p.buyer}</td><td>${fmt(p.q, 2)}</td><td>${fmt(p.a)}</td><td>${fmt(p.b)}</td>`;
+    for (const r of rules) { const v = d.rules[r]; h += `<td style="${r === d.proposed ? 'background:#D4F0E6;font-weight:600' : ''}">${fmt(v.k[i], 3)} / ${fmt(v.price[i])} / ${fmt(v.bd[i], 3)}</td>`; }
+    h += "</tr>";
+  });
+  document.getElementById("pairs").innerHTML = h;
+  const ppl = d.rules[d.proposed].participants;
+  h = "<tr><th>ผู้เล่น</th><th>บทบาท</th><th>พลังงาน (kWh)</th><th>ราคาเฉลี่ย</th><th>เงิน (บาท)</th><th>กำไรเทียบกริด (บาท)</th></tr>";
+  for (const [k, v] of Object.entries(ppl)) h += `<tr><td>${k}</td><td>${v.role}</td><td>${fmt(v.energy_kwh, 2)}</td><td>${fmt(v.avg_price)}</td><td>${fmt(v.money_thb, 2)}</td><td>${fmt(v.gain_thb, 2)}</td></tr>`;
+  document.getElementById("people").innerHTML = h;
+}
+document.getElementById("run").onclick = run; run();
+</script>
+</body>
+</html>
